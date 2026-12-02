@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="theme-color" content="#121212">
-    <link rel="manifest" href="manifest.json?v=2.47">
+    <link rel="manifest" href="manifest.json?v=2.49">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="Panda Wetter">
@@ -424,6 +424,26 @@
         .day-rain-16 .lbl { font-size: 12px; color: var(--text-muted); display: block; }
 
         #map { height: 300px; border-radius: 16px; margin-bottom: 15px; z-index: 1; background: #222; overflow: hidden; }
+        .dwd-map-switch { display: flex; gap: 8px; margin-bottom: 8px; }
+        .dwd-map-switch .toggle-btn { flex: 1; }
+        .dwd-map-time { margin: 0 0 8px; font-size: 15px; font-weight: 650; }
+        .dwd-map-stage {
+            position: relative; height: 460px; overflow: hidden; background: #111;
+            border-radius: var(--card-radius); touch-action: none; cursor: grab;
+        }
+        .dwd-map-stage.dragging { cursor: grabbing; }
+        .dwd-map-stage img {
+            width: 100%; height: 100%; object-fit: contain; transform-origin: 0 0;
+            user-select: none; -webkit-user-drag: none;
+        }
+        .dwd-map-zoom {
+            position: absolute; right: 8px; bottom: 8px; display: flex; flex-direction: column; gap: 6px;
+        }
+        .dwd-map-zoom button {
+            width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--border-color);
+            background: rgba(18, 18, 18, 0.82); color: #fff; font-size: 20px; cursor: pointer;
+        }
+        .dwd-map-note { margin: 8px 0 0; font-size: 11px; color: var(--text-muted); }
         .dwd-radar { filter: hue-rotate(25deg) saturate(0.85) brightness(1.05); }
         .map-tiles-gray { filter: grayscale(1) contrast(0.9); }
         .map-tiles-gray-dark { filter: grayscale(1) invert(1) brightness(0.75) contrast(0.9); }
@@ -671,16 +691,27 @@
         </div>
 
         <div class="card" id="tab-radar">
-            <div id="map"></div>
-            <div class="radar-controls">
-                <div class="play-btn" id="radar-play" role="button" aria-label="Radar abspielen">▶</div>
-                <div>
-                    <div class="time-display" id="radar-time">JETZT</div>
-                    <div class="time-lbl" id="radar-label">RADAR (DWD)</div>
+            <div class="dwd-map-switch">
+                <button type="button" class="toggle-btn active" id="dwd-map-radar">RADAR</button>
+                <button type="button" class="toggle-btn" id="dwd-map-sat">SATELLIT</button>
+            </div>
+            <p class="dwd-map-time" id="dwd-map-time">…</p>
+            <div class="dwd-map-stage" id="dwd-map-stage">
+                <img id="dwd-map-img" alt="DWD Karte" draggable="false">
+                <div class="dwd-map-zoom">
+                    <button type="button" id="dwd-map-in" aria-label="Vergrößern">+</button>
+                    <button type="button" id="dwd-map-out" aria-label="Verkleinern">−</button>
                 </div>
             </div>
-            <div class="timeline" id="radar-timeline"><div class="timeline-thumb" id="radar-thumb"></div></div>
-            <div class="radar-scale" id="radar-scale"></div>
+            <p class="dwd-map-note">© Deutscher Wetterdienst. Ziehen und Zoomen.</p>
+            <div hidden>
+                <div id="map"></div>
+                <div class="play-btn" id="radar-play"></div>
+                <div id="radar-time"></div>
+                <div id="radar-label"></div>
+                <div id="radar-timeline"><div id="radar-thumb"></div></div>
+                <div id="radar-scale"></div>
+            </div>
         </div>
 
         <div class="radar-fs" id="radar-fs">
@@ -812,7 +843,7 @@
                 <p data-i18n="privacy_text">Kein Tracking, keine Analyse, keine Werbung, keine Konten. Die App fragt Wetterdienste nur mit Koordinaten an. Favoriten, Standort und Vorhersagen bleiben auf diesem Gerät.</p>
             </div>
         </div>
-        <div class="app-version"><span data-i18n="version">Version</span> <span id="app-version">2.47</span></div>
+        <div class="app-version"><span data-i18n="version">Version</span> <span id="app-version">2.49</span></div>
     </div>
 
     <div class="sub-page" id="page-log">
@@ -974,7 +1005,7 @@
             }
         };
 
-        const APP_VERSION = '2.47';
+        const APP_VERSION = '2.49';
         let currentLang = localStorage.getItem('panda_lang') || 'de';
         
         function t(key) {
@@ -1723,6 +1754,27 @@
             return ticks;
         }
 
+        function rainAxisFloors(range) {
+            if (range === 'year') return { bar: 500, sum: 1500 };
+            if (range === 'month') return { bar: 100, sum: 500 };
+            return { bar: 25, sum: 100 };
+        }
+
+        // 5 gleiche Stufen, Obergrenze ist ein glattes Vielfaches (5, 10, 25, 50, 100 ...)
+        function niceFiveTop(target) {
+            const steps = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000];
+            const need = Math.max(0, target);
+            const step = steps.find(item => item * 5 >= need - 1e-9) || Math.ceil(need / 5 / 500) * 500;
+            return step * 5;
+        }
+
+        function rainDualScale(barPeak, sumPeak, range) {
+            const floors = rainAxisFloors(range);
+            const left = niceFiveTop(Math.max(floors.bar, barPeak * 1.15));
+            const right = niceFiveTop(Math.max(floors.sum, sumPeak * 1.15, left));
+            return { left, right };
+        }
+
         function drawLogChart(points, unit, range, bounds, metric = '', forecastPoints = null, solidLabel = null, opts = {}) {
             const host = document.getElementById(opts.hostId || 'log-chart');
             if (!host) return;
@@ -1743,11 +1795,23 @@
             const h = metric === 'pressure' ? 240 : 200;
             const w = 340;
             // Mit Legende oben etwas mehr Platz
-            const pad = { l: 31, r: 10, t: solidLabel ? 22 : 14, b: 28 };
+            const dualRain = metric === 'rain' && bars.length && !hideLine;
+            const pad = { l: 31, r: dualRain ? 34 : 10, t: solidLabel ? 22 : 14, b: 28 };
             host.classList.remove('is-wide');
             const ys = points.map(point => point.y).concat(forecast.map(point => point.y), bars.map(bar => bar.y));
-            let yTicks, minY, maxY;
-            if (opts.zeroBase) {
+            let yTicks, minY, maxY, pyBar, pyLine, rightTicks;
+            if (dualRain) {
+                const barPeak = Math.max(0, ...bars.map(bar => bar.y));
+                const sumPeak = Math.max(0, ...points.map(point => point.y), ...forecast.map(point => point.y), 0);
+                const scale = rainDualScale(barPeak, sumPeak, range);
+                minY = 0;
+                maxY = scale.left;
+                yTicks = [0, 1, 2, 3, 4, 5].map(i => Math.round(scale.left * i / 5 * 1e6) / 1e6);
+                rightTicks = [0, 1, 2, 3, 4, 5].map(i => Math.round(scale.right * i / 5 * 1e6) / 1e6);
+                const plotH = h - pad.t - pad.b;
+                pyBar = (value) => pad.t + (1 - value / scale.left) * plotH;
+                pyLine = (value) => pad.t + (1 - value / scale.right) * plotH;
+            } else if (opts.zeroBase) {
                 const peak = Math.max(0, ...ys);
                 yTicks = niceTicks(0, peak || 1);
                 if (yTicks[0] > 0) yTicks.unshift(0);
@@ -1793,7 +1857,8 @@
             const maxX = fullRange ? bounds.to.getTime() : endPoint.x;
             const spanX = Math.max(1, maxX - minX);
             const px = (value) => pad.l + ((value - minX) / spanX) * (w - pad.l - pad.r);
-            const py = (value) => pad.t + (1 - (value - minY) / (maxY - minY)) * (h - pad.t - pad.b);
+            const py = pyLine || ((value) => pad.t + (1 - (value - minY) / (maxY - minY)) * (h - pad.t - pad.b));
+            const pyBars = pyBar || py;
             const formatAxis = (value) => String(Math.round(value * 100) / 100);
 
             let xTicks;
@@ -1826,8 +1891,8 @@
                     .map(point => ({ x: point.x, label: point.label }));
             }
 
-            const gridY = yTicks.map(value => {
-                const y = py(value).toFixed(1);
+            const gridY = yTicks.map((value, i) => {
+                const y = (dualRain ? pad.t + (1 - i / 5) * (h - pad.t - pad.b) : py(value)).toFixed(1);
                 return `<line x1="${pad.l}" y1="${y}" x2="${w - pad.r}" y2="${y}" stroke="#8e8e93" stroke-width="0.6"/>`;
             }).join('');
             const gridX = (gridTicks || xTicks).map(tick => {
@@ -1837,16 +1902,23 @@
             const line = hideLine ? '' : points.map((point, i) => `${i ? 'L' : 'M'}${px(point.x).toFixed(1)},${py(point.y).toFixed(1)}`).join(' ');
             const forecastLine = forecast.map((point, i) => `${i ? 'L' : 'M'}${px(point.x).toFixed(1)},${py(point.y).toFixed(1)}`).join(' ');
             const barMs = range === 'day' ? 0.55 * 3600000 : range === 'year' ? spanX / 12 * 0.62 : 0.62 * 86400000;
-            const baseY = py(Math.min(0, minY));
+            const baseY = pyBars(Math.min(0, minY));
             const barsSvg = bars.map(bar => {
                 const x = px(bar.x - barMs / 2);
                 const width = Math.max(1.4, px(bar.x + barMs / 2) - x);
-                const y = py(bar.y);
+                const y = pyBars(bar.y);
                 const height = Math.max(0, baseY - y);
                 return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${width.toFixed(1)}" height="${height.toFixed(1)}" fill="${barColor}" fill-opacity="0.72" rx="1"/>`;
             }).join('');
             const dots = hideLine || bars.length ? '' : points.map(point => `<circle cx="${px(point.x).toFixed(1)}" cy="${py(point.y).toFixed(1)}" r="3.2" fill="${lineColor}"/>`).join('');
-            const yLabels = yTicks.map(value => `<text x="2" y="${(py(value) + 3).toFixed(1)}" fill="var(--text-muted)" font-size="10">${formatAxis(value)}</text>`).join('');
+            const yLabels = yTicks.map((value, i) => {
+                const y = (dualRain ? pad.t + (1 - i / 5) * (h - pad.t - pad.b) : py(value)) + 3;
+                return `<text x="2" y="${y.toFixed(1)}" fill="var(--text-muted)" font-size="10">${formatAxis(value)}</text>`;
+            }).join('')
+                + (dualRain ? rightTicks.map((value, i) => {
+                    const y = pad.t + (1 - i / 5) * (h - pad.t - pad.b) + 3;
+                    return `<text x="${w - 2}" y="${y.toFixed(1)}" text-anchor="end" fill="var(--accent-blue)" font-size="10">${formatAxis(value)}</text>`;
+                }).join('') : '');
             const xLabels = xTicks.map(tick => `<text x="${px(tick.x).toFixed(1)}" y="${h - 6}" text-anchor="${tick.anchor || 'middle'}" fill="var(--text-muted)" font-size="10">${tick.label}</text>`).join('');
 
             // Legende: rote Linie = gemessen/Modell, gestrichelt = Vorhersage
@@ -1870,7 +1942,7 @@
             host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${Math.round(210 * h / 200)}">`
                 + gridY
                 + gridX
-                + `<text x="${w - 8}" y="12" text-anchor="end" fill="var(--text-muted)" font-size="10">${unit}</text>`
+                + `<text x="${w - (dualRain ? 2 : 8)}" y="12" text-anchor="end" fill="${dualRain ? 'var(--accent-blue)' : 'var(--text-muted)'}" font-size="10">${unit}</text>`
                 + yLabels
                 + legend
                 + barsSvg
@@ -5131,19 +5203,124 @@
                 document.getElementById(targetId).classList.add('active');
 
                 if(targetId === 'tab-radar') {
-                    if(!map) {
-                        startRadarFrames();
-                        setTimeout(initMap, 100);
-                    } else {
-                        map.invalidateSize();
-                        syncRadarView();
-                    }
+                    showDwdMap(dwdMapKind);
                 } else {
                     closeRadarFullscreen();
                     stopRadar();
                 }
             });
         });
+
+        const DWD_STILL = {
+            radar: { url: 'https://www.dwd.de/DWD/wetter/radar/rad_brd_akt.jpg', de: 'Radarbild', en: 'Radar image', zh: '雷达图' },
+            sat: { url: 'https://wettergefahren.de/DWD/wetter/sat/satbild_hrvir_akt.png', de: 'Satellitenbild', en: 'Satellite image', zh: '卫星图' }
+        };
+        let dwdMapKind = 'radar';
+        let dwdStill = { scale: 1, x: 0, y: 0 };
+        let dwdDrag = null;
+
+        function dwdMapName(kind) {
+            const item = DWD_STILL[kind];
+            return currentLang === 'en' ? item.en : currentLang === 'zh' ? item.zh : item.de;
+        }
+
+        function applyDwdView() {
+            const img = document.getElementById('dwd-map-img');
+            if (!img) return;
+            img.style.transform = `translate(${dwdStill.x}px, ${dwdStill.y}px) scale(${dwdStill.scale})`;
+        }
+
+        function resetDwdView() {
+            dwdStill = { scale: 1, x: 0, y: 0 };
+            applyDwdView();
+        }
+
+        function zoomDwd(factor, clientX, clientY) {
+            const stage = document.getElementById('dwd-map-stage');
+            const rect = stage.getBoundingClientRect();
+            const px = (clientX ?? rect.left + rect.width / 2) - rect.left;
+            const py = (clientY ?? rect.top + rect.height / 2) - rect.top;
+            const next = Math.min(6, Math.max(1, dwdStill.scale * factor));
+            const ratio = next / dwdStill.scale;
+            dwdStill.x = px - (px - dwdStill.x) * ratio;
+            dwdStill.y = py - (py - dwdStill.y) * ratio;
+            dwdStill.scale = next;
+            if (next === 1) dwdStill.x = dwdStill.y = 0;
+            applyDwdView();
+        }
+
+        function formatDwdStamp(value) {
+            const date = new Date(value);
+            if (Number.isNaN(date.getTime())) return '';
+            const z = (n) => String(n).padStart(2, '0');
+            return `${z(date.getDate())}.${z(date.getMonth() + 1)}. ${z(date.getHours())}:${z(date.getMinutes())}`;
+        }
+
+        async function showDwdMap(kind) {
+            dwdMapKind = kind === 'sat' ? 'sat' : 'radar';
+            document.getElementById('dwd-map-radar').classList.toggle('active', dwdMapKind === 'radar');
+            document.getElementById('dwd-map-sat').classList.toggle('active', dwdMapKind === 'sat');
+            const item = DWD_STILL[dwdMapKind];
+            const timeEl = document.getElementById('dwd-map-time');
+            timeEl.textContent = t('loading');
+            resetDwdView();
+            const img = document.getElementById('dwd-map-img');
+            img.src = item.url + '?t=' + Date.now();
+            let stamp = '';
+            try {
+                const res = await fetch(item.url, { method: 'HEAD', cache: 'no-store' });
+                stamp = formatDwdStamp(res.headers.get('last-modified'));
+            } catch (e) {}
+            timeEl.textContent = stamp
+                ? `${dwdMapName(dwdMapKind)} · ${stamp}`
+                : `${dwdMapName(dwdMapKind)} · ${currentLang === 'en' ? 'time unavailable' : currentLang === 'zh' ? '时间不可用' : 'Zeit nicht lesbar'}`;
+        }
+
+        function bindDwdMapViewer() {
+            const stage = document.getElementById('dwd-map-stage');
+            if (!stage) return;
+            document.getElementById('dwd-map-radar').onclick = () => showDwdMap('radar');
+            document.getElementById('dwd-map-sat').onclick = () => showDwdMap('sat');
+            document.getElementById('dwd-map-in').onclick = () => zoomDwd(1.35);
+            document.getElementById('dwd-map-out').onclick = () => zoomDwd(1 / 1.35);
+            stage.addEventListener('wheel', (event) => {
+                event.preventDefault();
+                zoomDwd(event.deltaY < 0 ? 1.15 : 1 / 1.15, event.clientX, event.clientY);
+            }, { passive: false });
+            stage.addEventListener('pointerdown', (event) => {
+                if (event.target.closest('button')) return;
+                stage.classList.add('dragging');
+                dwdDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, ox: dwdStill.x, oy: dwdStill.y };
+                stage.setPointerCapture(event.pointerId);
+            });
+            stage.addEventListener('pointermove', (event) => {
+                if (!dwdDrag || dwdDrag.id !== event.pointerId || dwdStill.scale <= 1) return;
+                dwdStill.x = dwdDrag.ox + event.clientX - dwdDrag.x;
+                dwdStill.y = dwdDrag.oy + event.clientY - dwdDrag.y;
+                applyDwdView();
+            });
+            const endDrag = (event) => {
+                if (dwdDrag && dwdDrag.id === event.pointerId) dwdDrag = null;
+                stage.classList.remove('dragging');
+            };
+            stage.addEventListener('pointerup', endDrag);
+            stage.addEventListener('pointercancel', endDrag);
+            const pointers = new Map();
+            stage.addEventListener('pointerdown', (event) => {
+                pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+            });
+            stage.addEventListener('pointermove', (event) => {
+                if (!pointers.has(event.pointerId) || pointers.size < 2) return;
+                const before = [...pointers.values()];
+                pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+                const after = [...pointers.values()];
+                const dist = (pair) => Math.hypot(pair[0].x - pair[1].x, pair[0].y - pair[1].y);
+                if (before.length >= 2 && dist(before) > 0) zoomDwd(dist(after) / dist(before), (after[0].x + after[1].x) / 2, (after[0].y + after[1].y) / 2);
+            });
+            stage.addEventListener('pointerup', (event) => pointers.delete(event.pointerId));
+            stage.addEventListener('pointercancel', (event) => pointers.delete(event.pointerId));
+        }
+        bindDwdMapViewer();
 
         let radarLayer = null;
         let radarMarker = null;
