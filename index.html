@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="theme-color" content="#121212">
-    <link rel="manifest" href="manifest.json?v=2.49">
+    <link rel="manifest" href="manifest.json?v=2.50">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="Panda Wetter">
@@ -843,7 +843,7 @@
                 <p data-i18n="privacy_text">Kein Tracking, keine Analyse, keine Werbung, keine Konten. Die App fragt Wetterdienste nur mit Koordinaten an. Favoriten, Standort und Vorhersagen bleiben auf diesem Gerät.</p>
             </div>
         </div>
-        <div class="app-version"><span data-i18n="version">Version</span> <span id="app-version">2.49</span></div>
+        <div class="app-version"><span data-i18n="version">Version</span> <span id="app-version">2.50</span></div>
     </div>
 
     <div class="sub-page" id="page-log">
@@ -3220,7 +3220,7 @@
         // Optional: feste DWD-Stationsnummer erzwingen (5 Stellen, z. B. '01234'). Leer = naechste Station per Koordinaten.
         const STATION_ID = '';
         const STATION_MAX_DIST_M = 50000;                 // Suchradius in der Anfrage
-        const STATION_FIELD_MAX_KM = { local: 25, pressure: 50 }; // pro Wert: Temperatur/Wind/Feuchte lokal, Luftdruck grossraeumig
+        const STATION_FIELD_MAX_KM = { local: 25, pressure: 50, sky: 20 }; // pro Wert: Temperatur/Wind/Feuchte lokal, Luftdruck grossraeumig
         const STATION_MAX_AGE_MS = 2 * 3600000;
         async function fetchStationObservation(lat, lon) {
             if (!STATION_ID && (lat < 47 || lat > 55.2 || lon < 5.5 || lon > 15.5)) return null;
@@ -3256,7 +3256,12 @@
                 const pressure = pick(['pressure_msl'], 850, 1100, STATION_FIELD_MAX_KM.pressure);
                 const humidity = pick(['relative_humidity'], 0, 100, STATION_FIELD_MAX_KM.local);
                 const main = pressure.source || humidity.source;
+                const sunshine = pick(['sunshine'], 0, 60, STATION_FIELD_MAX_KM.sky);
+                const cloud = pick(['cloud_cover'], 0, 100, STATION_FIELD_MAX_KM.sky);
+                const skySource = sunshine.source || cloud.source;
                 return {
+                    sunshine: sunshine.value, cloud: cloud.value,
+                    skyName: skySource?.station_name || '', skyKm: skySource?.distance != null ? skySource.distance / 1000 : null,
                     name: main?.station_name || '',
                     stationId: main?.dwd_station_id || '',
                     distanceKm: main?.distance != null ? main.distance / 1000 : null,
@@ -3273,6 +3278,10 @@
         function applyStationObservation(data, obs) {
             if (!obs || !data.current) return;
             const c = data.current;
+            if (obs.sunshine != null || obs.cloud != null) {
+                data.src = data.src || {};
+                data.src.skyObs = { sunshine: obs.sunshine, cloud: obs.cloud, timestamp: obs.timestamp, name: obs.skyName, km: obs.skyKm };
+            }
             // Temperatur bleibt beim Open-Meteo-Modell. Die naechste Station liegt oft
             // deutlich hoeher und ist deshalb zu kalt.
             if (obs.pressure != null) c.pressure_msl = obs.pressure;
@@ -3281,6 +3290,38 @@
             if ([obs.pressure, obs.humidity].some(v => v != null)) {
                 data.station = { name: obs.name, id: obs.stationId, distanceKm: obs.distanceKm, timestamp: obs.timestamp };
             }
+        }
+
+        // Aktuelle Bewoelkung aus Stationsmessung (Sonnenscheindauer der letzten 60 min, sonst Wolkenbedeckung)
+        // ersetzt den Modell-Wettercode, solange das Modell nur Himmelszustand (Code 0-3) meldet.
+        // Mehrfach aufrufbar: jede Veroeffentlichung der Daten wendet die Messung neu auf den Modellwert an.
+        function applySkyObservation(data) {
+            const c = data?.current, obs = data?.src?.skyObs;
+            if (!c || !obs || (obs.sunshine == null && obs.cloud == null)) return;
+            const prev = data.src.sky;
+            const modelCode = prev && Number(c.weather_code) === prev.code ? prev.modelCode : Number(c.weather_code);
+            if (!(modelCode >= 0 && modelCode <= 3)) { delete data.src.sky; return; }
+            const ageMs = Date.now() - Date.parse(obs.timestamp);
+            if (!(ageMs >= 0 && ageMs <= 60 * 60000)) { if (prev && Number(c.weather_code) === prev.code) c.weather_code = prev.modelCode; delete data.src.sky; return; }
+            const offset = data.utc_offset_seconds || 0;
+            const local = new Date(Date.parse(obs.timestamp) + offset * 1000);
+            const nowMin = local.getUTCHours() * 60 + local.getUTCMinutes();
+            const di = (data.daily?.time || []).indexOf(local.toISOString().slice(0, 10));
+            const toMin = (v) => v ? Number(String(v).slice(11, 13)) * 60 + Number(String(v).slice(14, 16)) : null;
+            const rise = di >= 0 ? toMin(data.daily.sunrise?.[di]) : null, set = di >= 0 ? toMin(data.daily.sunset?.[di]) : null;
+            let code = null;
+            if (obs.sunshine != null && rise != null && set != null) {
+                const daylight = Math.min(nowMin, set) - Math.max(nowMin - 60, rise);
+                if (daylight >= 20) {
+                    const ratio = Math.min(1, obs.sunshine / daylight);
+                    code = ratio >= 0.85 ? 0 : ratio >= 0.55 ? 1 : ratio >= 0.2 ? 2 : 3;
+                }
+            }
+            if (code == null && obs.cloud != null) code = obs.cloud <= 18 ? 0 : obs.cloud <= 43 ? 1 : obs.cloud <= 68 ? 2 : 3;
+            if (code == null) return;
+            c.weather_code = code;
+            if (c.owm_id != null) c.owm_id = null;
+            data.src.sky = { code, modelCode, name: obs.name, km: obs.km, sunshine: obs.sunshine, cloud: obs.cloud };
         }
 
         // zweite Statuszeile: DWD-Messpunkt (Station, von der die Temperatur stammt)
@@ -3532,8 +3573,15 @@
 			}
 			const rainFc = s.rainFc === 'mosmix' ? 'DWD MOSMIX' : s.rainFc === 'owm' ? 'OpenWeather' : srcModelName(model);
 
+			const modelName = ow ? 'OpenWeather ' + ow.api : srcModelName(model);
+			let codeRow = `${modelName}${nowCode != null ? ` (WMO ${nowCode}${ow && s.owmId != null ? ', OpenWeather ' + s.owmId : ''})` : ''}`;
+			if (s.sky) {
+				const parts = [s.sky.sunshine != null ? `☀ ${s.sky.sunshine} min` : null, s.sky.cloud != null ? `☁ ${Math.round(s.sky.cloud)} %` : null].filter(Boolean).join(' · ');
+				codeRow = `${t('src_meas')} · ${s.sky.name}${s.sky.km != null ? ' · ' + Math.round(s.sky.km) + ' km' : ''} (${parts}) (WMO ${s.sky.code}) · ${modelName}: WMO ${s.sky.modelCode}`;
+			}
+
 			const rows = [
-				[t('src_code'), `${ow ? 'OpenWeather ' + ow.api : srcModelName(model)}${nowCode != null ? ` (WMO ${nowCode}${ow && s.owmId != null ? ', OpenWeather ' + s.owmId : ''})` : ''}`],
+				[t('src_code'), codeRow],
 				[t('src_temp'), srcText(cur.temp) + (nowTemp != null ? ` (${nowTemp} °C)` : '')],
 				[t('src_wind'), srcText(cur.wind) + (nowWind != null ? ` (${nowWind} km/h)` : '')],
 				[t('src_hourly'), hourly.join(' · ')],
@@ -3620,6 +3668,7 @@
         function publishWeather(data, name, region, timestamp, gen) {
             if (gen !== weatherGen) return false;
             weatherFullGen = gen;
+            applySkyObservation(data);
             localStorage.setItem('panda_last_weather', JSON.stringify({data, city: name, region: region, timestamp}));
             updateUI(data, name, region, timestamp);
             setStatus(`${t('stand')} ${formatTime(new Date(timestamp))}`, false, sourceLabel(data));
@@ -4615,7 +4664,8 @@
                 eligible += 1;
                 const dry = seg.idx.filter(i => fam[i - s] === 'dry');
                 if (dry.length * 2 < seg.idx.length) return;
-                const codes = dry.map(i => num(hourly.weather_code, i)).filter(c => c != null && c <= 3);
+                const nowCode = Number(current?.weather_code);
+                const codes = (si === 0 && Number.isFinite(nowCode) && nowCode <= 3) ? [nowCode] : dry.map(i => num(hourly.weather_code, i)).filter(c => c != null && c <= 3);
                 if (!codes.length) return;
                 const mean = codes.reduce((x, y) => x + y, 0) / codes.length;
                 const day = seg.idx.filter(i => num(hourly.is_day, i) != null ? num(hourly.is_day, i) === 1 : (hourOf(i) >= 7 && hourOf(i) < 19)).length * 2 >= seg.idx.length;
