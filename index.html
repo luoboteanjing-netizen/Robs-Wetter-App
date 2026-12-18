@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="theme-color" content="#121212">
-    <link rel="manifest" href="manifest.json?v=2.50">
+    <link rel="manifest" href="manifest.json?v=2.51">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="Panda Wetter">
@@ -425,7 +425,7 @@
 
         #map { height: 300px; border-radius: 16px; margin-bottom: 15px; z-index: 1; background: #222; overflow: hidden; }
         .dwd-map-switch { display: flex; gap: 8px; margin-bottom: 8px; }
-        .dwd-map-switch .toggle-btn { flex: 1; }
+        .dwd-map-switch .toggle-btn { flex: 1; padding: 10px 2px; font-size: 11px; letter-spacing: 0; }
         .dwd-map-time { margin: 0 0 8px; font-size: 15px; font-weight: 650; }
         .dwd-map-stage {
             position: relative; height: 460px; overflow: hidden; background: #111;
@@ -694,6 +694,7 @@
             <div class="dwd-map-switch">
                 <button type="button" class="toggle-btn active" id="dwd-map-radar">RADAR</button>
                 <button type="button" class="toggle-btn" id="dwd-map-sat">SATELLIT</button>
+                <button type="button" class="toggle-btn" id="dwd-map-satwetter">SAT-WETTER</button>
             </div>
             <p class="dwd-map-time" id="dwd-map-time">…</p>
             <div class="dwd-map-stage" id="dwd-map-stage">
@@ -843,7 +844,7 @@
                 <p data-i18n="privacy_text">Kein Tracking, keine Analyse, keine Werbung, keine Konten. Die App fragt Wetterdienste nur mit Koordinaten an. Favoriten, Standort und Vorhersagen bleiben auf diesem Gerät.</p>
             </div>
         </div>
-        <div class="app-version"><span data-i18n="version">Version</span> <span id="app-version">2.50</span></div>
+        <div class="app-version"><span data-i18n="version">Version</span> <span id="app-version">2.51</span></div>
     </div>
 
     <div class="sub-page" id="page-log">
@@ -1005,7 +1006,7 @@
             }
         };
 
-        const APP_VERSION = '2.49';
+        const APP_VERSION = '2.51';
         let currentLang = localStorage.getItem('panda_lang') || 'de';
         
         function t(key) {
@@ -1057,6 +1058,7 @@
         let currentRegionName = savedLocation ? (savedLocation.region || '') : "RHEINLAND-PFALZ, DEUTSCHLAND";
         let map = null;
         let cityTimeZone = null;
+        let cityElevation = null;
         let cityUtcOffset = null;
         let cityClockTimer = null;
         let searchTimeout = null;
@@ -1314,6 +1316,8 @@
             checkIfCurrentIsFav();
             fitCityName(name);
             document.getElementById('city-region').innerText = region;
+            cityElevation = null;
+            renderCityTime();
             clearForecastViews();
             setStatus(t('loading'), true);
             renderHomeLog();
@@ -3986,30 +3990,36 @@
             return d != null && owmCode(d) === code ? d : null;
         }
 
+        function cityTimeText(clock) {
+            if (cityElevation == null || Number.isNaN(Number(cityElevation))) return clock;
+            return clock + ' · ' + Math.round(cityElevation) + ' m';
+        }
+
         function renderCityTime() {
             const el = document.getElementById('city-time');
             if (!el) return;
             if (cityTimeZone) {
                 try {
-                    el.textContent = new Date().toLocaleTimeString(currentLang === 'zh' ? 'zh-CN' : currentLang, {
+                    el.textContent = cityTimeText(new Date().toLocaleTimeString(currentLang === 'zh' ? 'zh-CN' : currentLang, {
                         timeZone: cityTimeZone,
                         hour: '2-digit',
                         minute: '2-digit'
-                    });
+                    }));
                     return;
                 } catch (e) {}
             }
             if (cityUtcOffset == null) {
-                el.textContent = '--:--';
+                el.textContent = cityTimeText('--:--');
                 return;
             }
             const shifted = new Date(Date.now() + cityUtcOffset * 1000);
-            el.textContent = String(shifted.getUTCHours()).padStart(2, '0') + ':' + String(shifted.getUTCMinutes()).padStart(2, '0');
+            el.textContent = cityTimeText(String(shifted.getUTCHours()).padStart(2, '0') + ':' + String(shifted.getUTCMinutes()).padStart(2, '0'));
         }
 
-        function setCityClock(timezone, utcOffsetSeconds) {
+        function setCityClock(timezone, utcOffsetSeconds, elevation) {
             cityTimeZone = timezone || null;
             cityUtcOffset = Number.isFinite(utcOffsetSeconds) ? utcOffsetSeconds : null;
+            cityElevation = elevation == null || Number.isNaN(Number(elevation)) ? null : Number(elevation);
             renderCityTime();
             if (!cityClockTimer) cityClockTimer = setInterval(renderCityTime, 1000);
         }
@@ -5014,7 +5024,7 @@
 
             fitCityName(name);
             document.getElementById('city-region').innerText = region;
-            setCityClock(data.timezone, data.utc_offset_seconds);
+            setCityClock(data.timezone, data.utc_offset_seconds, data.elevation);
             document.getElementById('orte-current-city').innerText = name;
             document.getElementById('orte-current-temp').innerHTML = `${Math.round(current.temperature_2m)}° <span>${formatTime(new Date(timestamp))}</span>`;
 
@@ -5263,7 +5273,8 @@
 
         const DWD_STILL = {
             radar: { url: 'https://www.dwd.de/DWD/wetter/radar/rad_brd_akt.jpg', de: 'Radarbild', en: 'Radar image', zh: '雷达图' },
-            sat: { url: 'https://wettergefahren.de/DWD/wetter/sat/satbild_hrvir_akt.png', de: 'Satellitenbild', en: 'Satellite image', zh: '卫星图' }
+            sat: { url: 'https://wettergefahren.de/DWD/wetter/sat/satbild_hrvir_akt.png', de: 'Satellitenbild', en: 'Satellite image', zh: '卫星图' },
+            satwetter: { url: 'https://www.dwd.de/DWD/wetter/sat/satwetter/njob_satrad.png', de: 'Satellitenwetter', en: 'Satellite weather', zh: '卫星天气' }
         };
         let dwdMapKind = 'radar';
         let dwdStill = { scale: 1, x: 0, y: 0 };
@@ -5307,9 +5318,10 @@
         }
 
         async function showDwdMap(kind) {
-            dwdMapKind = kind === 'sat' ? 'sat' : 'radar';
-            document.getElementById('dwd-map-radar').classList.toggle('active', dwdMapKind === 'radar');
-            document.getElementById('dwd-map-sat').classList.toggle('active', dwdMapKind === 'sat');
+            dwdMapKind = DWD_STILL[kind] ? kind : 'radar';
+            Object.keys(DWD_STILL).forEach(id => {
+                document.getElementById('dwd-map-' + id)?.classList.toggle('active', dwdMapKind === id);
+            });
             const item = DWD_STILL[dwdMapKind];
             const timeEl = document.getElementById('dwd-map-time');
             timeEl.textContent = t('loading');
@@ -5331,6 +5343,7 @@
             if (!stage) return;
             document.getElementById('dwd-map-radar').onclick = () => showDwdMap('radar');
             document.getElementById('dwd-map-sat').onclick = () => showDwdMap('sat');
+            document.getElementById('dwd-map-satwetter').onclick = () => showDwdMap('satwetter');
             document.getElementById('dwd-map-in').onclick = () => zoomDwd(1.35);
             document.getElementById('dwd-map-out').onclick = () => zoomDwd(1 / 1.35);
             stage.addEventListener('wheel', (event) => {
